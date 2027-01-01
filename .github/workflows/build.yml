@@ -1,0 +1,165 @@
+name: Build Mushaf APK
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+      - name: Create project
+        run: flutter create --platforms=android mushaf_app
+      - name: Dependencies
+        working-directory: mushaf_app
+        run: flutter pub add webview_flutter shared_preferences
+      - name: Write main.dart
+        working-directory: mushaf_app
+        run: |
+          cat > lib/main.dart <<'DART'
+          import 'package:flutter/material.dart';
+          import 'package:shared_preferences/shared_preferences.dart';
+          import 'package:webview_flutter/webview_flutter.dart';
+          const purple = Color(0xFF6A104E);
+          const gold = Color(0xFFD6B45C);
+          const lightGold = Color(0xFFF1DFA5);
+          void main() => runApp(const MushafApp());
+          class MushafApp extends StatelessWidget {
+            const MushafApp({super.key});
+            @override
+            Widget build(BuildContext context) => MaterialApp(
+              debugShowCheckedModeBanner: false,
+              title: 'مصحف المساجد المحمدي',
+              theme: ThemeData(scaffoldBackgroundColor: purple),
+              home: const MushafHome(),
+            );
+          }
+          class MushafHome extends StatefulWidget {
+            const MushafHome({super.key});
+            @override
+            State<MushafHome> createState() => _State();
+          }
+          class _State extends State<MushafHome> {
+            bool opened = false;
+            int page = 639;
+            final input = TextEditingController(text: '639');
+            late final WebViewController web;
+            @override
+            void initState() {
+              super.initState();
+              web = WebViewController()
+                ..setJavaScriptMode(JavaScriptMode.unrestricted)
+                ..setBackgroundColor(Colors.white);
+              SharedPreferences.getInstance().then((p) {
+                page = (p.getInt('saved') ?? 639).clamp(1, 639);
+                input.text = '$page';
+              });
+            }
+            void go(int n) {
+              page = n.clamp(1, 639);
+              input.text = '$page';
+              setState(() {});
+              web.loadRequest(Uri.parse(
+                'https://almoshaf-almohammadi.ma/mushaf/$page'));
+            }
+            @override
+            Widget build(BuildContext context) {
+              if (!opened) return Scaffold(body: Container(
+                color: purple,
+                margin: const EdgeInsets.all(12),
+                decoration: BoxDecoration(
+                  border: Border.all(color: gold, width: 2)),
+                child: Center(child: Column(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    CustomPaint(size: const Size(280, 380),
+                      painter: Medallion(),
+                      child: const Center(child: Column(
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        children: [
+                          Text('القرآن الكريم', style: TextStyle(
+                            color: lightGold, fontSize: 34,
+                            fontWeight: FontWeight.bold)),
+                          SizedBox(height: 16),
+                          SizedBox(width: 130,
+                            child: Divider(color: gold, thickness: 2)),
+                          SizedBox(height: 16),
+                          Text('رواية ورش', style: TextStyle(
+                            color: lightGold, fontSize: 27)),
+                        ]))),
+                    const SizedBox(height: 40),
+                    ElevatedButton(
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: gold, foregroundColor: purple,
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 45, vertical: 15)),
+                      onPressed: () { opened = true; go(page); },
+                      child: const Text('فتح المصحف',
+                        style: TextStyle(fontSize: 20,
+                          fontWeight: FontWeight.bold))),
+                  ]))));
+              return Scaffold(body: SafeArea(child: Column(children: [
+                Expanded(child: WebViewWidget(controller: web)),
+                Container(color: purple, padding: const EdgeInsets.all(8),
+                  child: Row(children: [
+                    TextButton(onPressed: () => go(page - 1),
+                      child: const Text('السابق',
+                        style: TextStyle(color: lightGold))),
+                    Expanded(child: TextField(controller: input,
+                      keyboardType: TextInputType.number,
+                      textAlign: TextAlign.center,
+                      style: const TextStyle(color: lightGold),
+                      decoration: const InputDecoration(
+                        enabledBorder: OutlineInputBorder(
+                          borderSide: BorderSide(color: gold))),
+                      onSubmitted: (v) => go(int.tryParse(v) ?? page))),
+                    TextButton(onPressed: () => go(page + 1),
+                      child: const Text('التالي',
+                        style: TextStyle(color: lightGold))),
+                    IconButton(icon: const Icon(Icons.bookmark,
+                      color: gold), onPressed: () async {
+                        final p = await SharedPreferences.getInstance();
+                        await p.setInt('saved', page);
+                        if (mounted) ScaffoldMessenger.of(context)
+                          .showSnackBar(SnackBar(
+                            content: Text('تم حفظ الصفحة $page')));
+                      }),
+                  ])),
+              ])));
+            }
+          }
+          class Medallion extends CustomPainter {
+            @override
+            void paint(Canvas c, Size s) {
+              final path = Path()
+                ..moveTo(s.width / 2, 0)
+                ..quadraticBezierTo(s.width, s.height * 0.25,
+                    s.width, s.height / 2)
+                ..quadraticBezierTo(s.width, s.height * 0.75,
+                    s.width / 2, s.height)
+                ..quadraticBezierTo(0, s.height * 0.75, 0, s.height / 2)
+                ..quadraticBezierTo(0, s.height * 0.25, s.width / 2, 0);
+              c.drawPath(path, Paint()..color = const Color(0xFF5A0C40));
+              c.drawPath(path, Paint()..color = gold
+                ..style = PaintingStyle.stroke..strokeWidth = 3);
+            }
+            @override
+            bool shouldRepaint(_) => false;
+          }
+          DART
+      - name: Add internet permission
+        run: |
+          sed -i 's|<application|<uses-permission android:name="android.permission.INTERNET"/>\n    <application|' mushaf_app/android/app/src/main/AndroidManifest.xml
+          grep INTERNET mushaf_app/android/app/src/main/AndroidManifest.xml
+      - name: Build APK
+        working-directory: mushaf_app
+        run: flutter build apk --release
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mushaf-apk
+          path: mushaf_app/build/app/outputs/flutter-apk/app-release.apk
+          if-no-files-found: error
